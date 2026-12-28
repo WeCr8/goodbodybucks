@@ -1,8 +1,10 @@
 // GB$ Wallet — Service Worker
 // Provides offline shell and enables PWA install prompts on Android/Chrome.
-// Strategy: network-first for API calls, cache-first for static shell.
+// Strategy: network-first for HTML/JS/CSS (so new releases load right away),
+// cache-first for images and other static files. Firestore/Auth calls go to
+// Google domains and are never touched here.
 
-const CACHE = 'gbucks-shell-v2';
+const CACHE = 'gbucks-shell-v3';
 const SHELL = ['/', '/manifest.json', '/images/gbucks-coin.png'];
 
 self.addEventListener('install', e => {
@@ -22,13 +24,24 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
 
-  // Pass API requests through — never cache them.
-  if (url.pathname.startsWith('/api/')) return;
+  // Only handle same-origin GETs (Firebase SDK / Firestore / Auth pass through).
+  if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   // Network-first for HTML navigation (always get latest app shell).
   if (e.request.mode === 'navigate') {
     e.respondWith(
       fetch(e.request).catch(() => caches.match('/'))
+    );
+    return;
+  }
+
+  // Network-first for code so a deploy is picked up on the next load.
+  if (/\.(js|css|json)$/.test(url.pathname)) {
+    e.respondWith(
+      fetch(e.request).then(res => {
+        if (res.ok) { const clone = res.clone(); caches.open(CACHE).then(c => c.put(e.request, clone)); }
+        return res;
+      }).catch(() => caches.match(e.request))
     );
     return;
   }

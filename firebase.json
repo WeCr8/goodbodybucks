@@ -2,10 +2,6 @@
   "firestore": {
     "rules": "firestore.rules"
   },
-  "functions": {
-    "source": ".",
-    "runtime": "python311"
-  },
   "hosting": {
     "public": "public",
     "ignore": [
@@ -32,11 +28,22 @@
       ".git/**",
       "agent-tools/**"
     ],
-    "rewrites": [
+    "headers": [
       {
-        "source": "/api/**",
-        "function": "api"
+        "source": "**/*.@(js|css)",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+      },
+      {
+        "source": "/sw.js",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
       }
     ]
+  },
+  "emulators": {
+    "auth": { "port": 9099 },
+    "firestore": { "port": 8080 },
+    "hosting": { "port": 5000 },
+    "ui": { "enabled": true },
+    "singleProjectMode": true
   }
 }

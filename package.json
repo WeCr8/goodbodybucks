@@ -1,0 +1,16 @@
+{
+  "name": "goodbodybucks",
+  "private": true,
+  "type": "module",
+  "description": "GB$ family economy app: static Firebase Hosting + Firestore (no server).",
+  "scripts": {
+    "test": "npm run test:unit && npm run test:rules && npm run test:sdk",
+    "test:unit": "node --test tests/unit/tx.test.mjs",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-goodbodybucks \"node --test tests/rules/rules.test.mjs\"",
+    "serve:emulators": "firebase emulators:start --only firestore,auth,hosting --project demo-goodbodybucks",
+    "test:sdk": "firebase emulators:exec --only firestore --project demo-goodbodybucks \"node --test tests/sdk/store.sdk.test.mjs\""
+  },
+  "devDependencies": {
+    "firebase": "10.12.2"
+  }
+}

@@ -1,10 +1,11 @@
 /**
  * catalog.js — Catalog data, visual menu grids, and item selection.
- * Depends on: state.js, api.js, logger.js, purchase.js
+ * Depends on: state.js, api.js, logger.js, purchase.js, store.js
  */
 
 import { state }                          from './state.js';
-import { api, setStatus, API_BASE }       from './api.js';
+import { setStatus, API_BASE, esc }       from './api.js';
+import * as store                         from './store.js';
 import { logEvent, logClick, logError }   from './logger.js';
 import { buyFood, buyScreen }             from './purchase.js';
 
@@ -13,7 +14,7 @@ import { buyFood, buyScreen }             from './purchase.js';
 export async function refreshCatalog() {
   logEvent('catalog_refresh_start');
   try {
-    const cfg = (await api("/api/catalog")).config;
+    const cfg = await store.loadCatalogConfig();
     state.catalogData = cfg;
     logEvent('catalog_refresh_success', {
       screenPackages: cfg.screen?.length  || 0,
@@ -23,22 +24,25 @@ export async function refreshCatalog() {
 
     // Populate dropdowns (fallback when visual menus are hidden)
     document.getElementById("screenPkg").innerHTML = cfg.screen.map(
-      x => `<option value="${x.id}">${x.label} (${x.cost_gb} GB$)</option>`).join("");
+      x => `<option value="${esc(x.id)}">${esc(x.label)} (${x.cost_gb.toFixed(2)} GB$)</option>`).join("");
     document.getElementById("foodItem").innerHTML = cfg.food.map(x => {
       const imgUrl = x.image_url || '/images/food/placeholder.jpg';
-      return `<option value="${x.id}" data-image="${imgUrl}">${x.label} (${x.cost_gb} GB$)</option>`;
+      return `<option value="${esc(x.id)}" data-image="${esc(imgUrl)}">${esc(x.label)} (${x.cost_gb.toFixed(2)} GB$)</option>`;
     }).join("");
     document.getElementById("rewardAction").innerHTML = cfg.rewards.map(
-      x => `<option value="${x.id}">${x.label}</option>`).join("");
+      x => `<option value="${esc(x.id)}">${esc(x.label)} (+${x.delta_gb.toFixed(2)} GB$)</option>`).join("");
     document.getElementById("timeConsequence").innerHTML = cfg.time_consequences.map(
-      x => `<option value="${x.id}">${x.label}</option>`).join("");
+      x => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join("");
     document.getElementById("moneyConsequence").innerHTML = cfg.money_consequences.map(
-      x => `<option value="${x.id}">${x.label}</option>`).join("");
+      x => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join("");
 
     // Build visual menu grids
     buildFoodMenuGrid(cfg.food);
     buildScreenMenuGrid(cfg.screen);
     buildLearningMenuGrid(cfg.rewards);
+    buildFoodMenuGrid(cfg.food, "adminFoodMenuGrid", false);
+    buildScreenMenuGrid(cfg.screen, "adminScreenMenuGrid", false);
+    buildLearningMenuGrid(cfg.rewards, "adminLearningMenuGrid", false);
 
     // Reveal grids after building
     setTimeout(() => {
@@ -49,7 +53,7 @@ export async function refreshCatalog() {
     }, 100);
 
     // Live image preview when food dropdown changes
-    document.getElementById("foodItem").addEventListener("change", function () {
+    document.getElementById("foodItem").onchange = function () {
       const selected = this.options[this.selectedIndex];
       const imgUrl   = selected.getAttribute("data-image");
       const preview  = document.getElementById("foodPreview");
@@ -58,7 +62,7 @@ export async function refreshCatalog() {
         preview.src           = API_BASE + imgUrl;
         preview.style.display = "block";
       }
-    });
+    };
   } catch (e) {
     logError('refreshCatalog', e);
     setStatus("Error loading catalog: " + e.message);
@@ -67,41 +71,41 @@ export async function refreshCatalog() {
 
 /* ---- Grid builders ----------------------------------------- */
 
-export function buildFoodMenuGrid(foodItems) {
-  const grid = document.getElementById("foodMenuGrid");
+export function buildFoodMenuGrid(foodItems, gridId = "foodMenuGrid", clickable = true) {
+  const grid = document.getElementById(gridId);
   if (!grid || !foodItems) return;
   grid.innerHTML = foodItems.map(item => `
-    <div class="menu-card" onclick="selectFoodItem('${item.id}')">
-      <img src="${API_BASE}${item.image_url || '/images/food/placeholder.jpg'}" alt="${item.label}"
-           onerror="this.src='${API_BASE}/images/food/placeholder.jpg'"/>
-      <div class="menu-card-title">${item.label}</div>
-      <div class="menu-card-price">${item.cost_gb} GB$</div>
+    <div class="menu-card" ${clickable ? `onclick="selectFoodItem('${esc(item.id)}')"` : ''}>
+      <img src="${API_BASE}${esc(item.image_url || '/images/food/placeholder.jpg')}" alt="${esc(item.label)}"
+           onerror="this.style.display='none'"/>
+      <div class="menu-card-title">${esc(item.label)}</div>
+      <div class="menu-card-price">${item.cost_gb.toFixed(2)} GB$</div>
     </div>`).join("");
-  grid.classList.remove("hidden");
+  if (clickable) grid.classList.remove("hidden");
 }
 
-export function buildScreenMenuGrid(screenItems) {
-  const grid = document.getElementById("screenMenuGrid");
+export function buildScreenMenuGrid(screenItems, gridId = "screenMenuGrid", clickable = true) {
+  const grid = document.getElementById(gridId);
   if (!grid || !screenItems) return;
   grid.innerHTML = screenItems.map(item => `
-    <div class="menu-card" onclick="selectScreenItem('${item.id}')">
-      <img src="${API_BASE}${item.image_url || '/images/tablet_time/placeholder.jpg'}" alt="${item.label}"
-           onerror="this.src='${API_BASE}/images/tablet_time/placeholder.jpg'"/>
-      <div class="menu-card-title">${item.label}</div>
-      <div class="menu-card-price">${item.cost_gb} GB$ → ${item.minutes} min</div>
+    <div class="menu-card" ${clickable ? `onclick="selectScreenItem('${esc(item.id)}')"` : ''}>
+      <img src="${API_BASE}${esc(item.image_url || '/images/tablet_time/placeholder.jpg')}" alt="${esc(item.label)}"
+           onerror="this.style.display='none'"/>
+      <div class="menu-card-title">${esc(item.label)}</div>
+      <div class="menu-card-price">${item.cost_gb.toFixed(2)} GB$ → ${item.minutes} min</div>
     </div>`).join("");
-  grid.classList.remove("hidden");
+  if (clickable) grid.classList.remove("hidden");
 }
 
-export function buildLearningMenuGrid(rewardItems) {
-  const grid = document.getElementById("learningMenuGrid");
+export function buildLearningMenuGrid(rewardItems, gridId = "learningMenuGrid", show = true) {
+  const grid = document.getElementById(gridId);
   if (!grid || !rewardItems) return;
   grid.innerHTML = rewardItems.map(item => `
     <div class="menu-card">
-      <div class="menu-card-title">${item.label}</div>
-      <div class="menu-card-price">+${item.delta_gb} GB$</div>
+      <div class="menu-card-title">${esc(item.label)}</div>
+      <div class="menu-card-price">+${item.delta_gb.toFixed(2)} GB$</div>
     </div>`).join("");
-  grid.classList.remove("hidden");
+  if (show) grid.classList.remove("hidden");
 }
 
 /* ---- Toggle between visual and dropdown menus -------------- */

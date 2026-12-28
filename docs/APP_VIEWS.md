@@ -1,7 +1,7 @@
 # GB$ App — Views, Usage & Goals
 
 **App URL:** https://goodbodybucks.web.app/  
-**Stack:** Vanilla JS ES modules, Firebase Auth + Realtime Database, Firebase Hosting + Functions (Python/Flask)
+**Stack:** Vanilla JS ES modules, Firebase Auth + Realtime Database, Firebase Hosting + Firestore (no server since Dec 2026; see README and archive/flask-api/README.md)
 
 ---
 
@@ -328,53 +328,18 @@ Step transitions are handled by `showAuthStep(step)` in `auth.js`.
 
 ---
 
-## Backend API Endpoints
+## Backend API Endpoints (retired)
 
-| Method | Route | Auth | Purpose |
-|--------|-------|------|---------|
-| GET | `/api/health` | none | Health check |
-| POST | `/api/bootstrap` | any | Seed member + wallet on login |
-| POST | `/api/setup_family` | any | Create family Firestore record |
-| POST | `/api/admin/allotment` | admin | Distribute daily GB$ to kids |
-| POST | `/api/admin/reward` | admin | Award GB$ for specific action |
-| POST | `/api/admin/create_kid` | admin | Create kid Firebase Auth + membership (server-side) |
-| POST | `/api/admin/add_member` | admin | Add existing Firebase UID to family |
-| POST | `/api/admin/remove_member` | admin | Remove member |
-| POST | `/api/admin/reset_kid` | admin | Reset kid wallet values |
-| POST | `/api/kid/buy_screen` | kid | Purchase screen time minutes |
-| POST | `/api/kid/buy_food` | kid | Purchase food item |
-| POST | `/api/kid/start_session` | kid | Start timer session |
-| POST | `/api/kid/stop_session` | kid | Stop timer session |
-| POST | `/api/admin/time_punish` | admin | Apply time penalty |
-| POST | `/api/admin/money_punish` | admin | Apply money penalty |
+The `/api/*` Flask endpoints are gone (archived in `archive/flask-api/`, with a
+mapping table to their replacements). Every action now runs in the browser via
+`public/js/store.js` and is enforced by `firestore.rules`. Endpoint names still
+mentioned above describe the old behaviour.
 
-All routes require Firebase ID token in `Authorization: Bearer <token>` header (enforced by `@auth_required` decorator in `app.py`).
+## Data Model (Firestore)
 
----
-
-## Data Model (Firebase Realtime DB)
-
-```
-families/
-  {familyId}/
-    info/
-      name: "Goodbody"
-      adminEmail: "parent@email.com"
-    members/
-      {uid}/
-        uid, name, role ("admin"|"kid"), createdTs
-    wallets/
-      {uid}/
-        balanceGb, minutes, locked, updatedTs
-    sessions/
-      {uid}/
-        active, mode, startTs, endTs, updatedTs
-    ledger/
-      {pushId}/
-        ts, actorUid, targetUid, action, meta
-```
-
----
+See README "How it works": `families/{fid}` with `members`, `wallets`,
+`sessions`, `purchases`, `ledger`, `joinRequests`, plus `users/{uid}`.
+Money is stored as integer cents (`balanceCents`, `costCents`).
 
 ## App-Wide Design Goals
 
