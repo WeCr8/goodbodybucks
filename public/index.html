@@ -144,6 +144,7 @@
   <span id="userBarEmail" class="user-bar-email"></span>
   <button class="user-bar-signout" onclick="signOut()">Sign Out</button>
 </div>
+<div id="hubStatus" class="pill hidden" role="status" aria-live="polite"></div>
 
 <!-- ── LOGIN CARD ─────────────────────────────────────────────────── -->
 <div class="card" id="loginCard">
@@ -191,17 +192,17 @@
     </button>
     <div class="auth-divider"><span>or</span></div>
     <form onsubmit="event.preventDefault(); loginKid();">
-      <label for="kidEmail">Email</label>
-      <input id="kidEmail" type="email" required placeholder="kid@email.com" autocomplete="email" title="Kid email"/>
-      <label for="kidPass">Password</label>
-      <input id="kidPass" type="password" required minlength="6" placeholder="Min 6 characters" autocomplete="current-password" title="Password"/>
+      <label for="kidEmail">Your name (or email)</label>
+      <input id="kidEmail" type="text" required placeholder="e.g. miles" autocomplete="username" autocapitalize="none" title="Kid name or email"/>
+      <label for="kidPass">PIN or password</label>
+      <input id="kidPass" type="password" required minlength="6" placeholder="Min 6 characters" autocomplete="current-password" title="PIN or password"/>
       <div id="kidFamilyIdRow" class="hidden">
         <label for="kidFamilyId">Family ID <span class="auth-hint-inline">(ask your parent)</span></label>
         <input id="kidFamilyId" placeholder="Paste your Family ID" autocomplete="organization" title="Family ID"/>
       </div>
       <button type="submit" class="btn-primary">Sign In</button>
     </form>
-    <p class="auth-hint">New kid? Your parent sets up your account.</p>
+    <p class="auth-hint">New kid? Your parent sets up your account on their Family tab.</p>
   </div>
 
   <!-- Family setup — appears inline for first-time parents ───── -->
@@ -211,6 +212,12 @@
     <form onsubmit="event.preventDefault(); finishFamilySetup();">
       <input id="setupFamilyName" required placeholder="e.g. Goodbody" autocomplete="organization" title="Family name"/>
       <button type="submit" class="btn-primary">Create Family →</button>
+    </form>
+    <div class="auth-divider"><span>or</span></div>
+    <p class="auth-hint">Joining your partner's family? Paste their Family ID and they'll approve you.</p>
+    <form onsubmit="event.preventDefault(); joinExistingFamily();">
+      <input id="joinFamilyId" placeholder="Family ID" autocomplete="off" title="Family ID to join"/>
+      <button type="submit">Ask to Join</button>
     </form>
   </div>
 
@@ -338,6 +345,12 @@
           <button class="btn-inline" onclick="refreshState()">↻ Refresh</button>
         </div>
         <div id="kids"></div>
+        <div id="parentHistoryView" class="hidden"></div>
+      </div>
+      <div class="card grow-card">
+        <h2>🌱 Grow it for real</h2>
+        <p class="hub-panel-hint">U.S. kids under 18 can have a Trump Account. Parents can claim it and add up to $5,000 a year. GB$ is not affiliated with it.</p>
+        <a href="https://trumpaccounts.gov/" target="_blank" rel="noopener noreferrer">Learn more at trumpaccounts.gov →</a>
       </div>
     </div>
 
@@ -346,13 +359,14 @@
         <h2>💵 Daily Allotment</h2>
         <p class="hub-panel-hint">JSON map of kid name → GB$ amount to award today.</p>
         <label>Allotment JSON</label>
-        <textarea id="allotment" title="Daily allotment JSON" placeholder='{ "Kid": 12 }'>{ "Miles": 12, "Sabrina": 15 }</textarea>
+        <textarea id="allotment" title="Daily allotment JSON" placeholder='{ "Kid": 12 }'></textarea>
         <button onclick="dailyAllotment()">Apply Allotment</button>
       </div>
       <div class="card">
         <h2>🎁 Reward a Kid</h2>
         <label>Kid Name</label>
-        <input id="rewardKid" title="Kid name" placeholder="Miles or Sabrina"/>
+        <input id="rewardKid" title="Kid name" placeholder="Kid name" list="kidNameList" autocomplete="off"/>
+        <datalist id="kidNameList"></datalist>
         <label>Reward Type</label>
         <select id="rewardAction" title="Reward type"></select>
         <button onclick="rewardKid()">Award GB$</button>
@@ -364,13 +378,13 @@
         <h2>⚠️ Consequences</h2>
         <p class="hub-panel-hint">Apply time or money penalties when needed.</p>
         <label>Time Consequence — Kid Name</label>
-        <input id="timeKid" title="Kid name" placeholder="Kid name"/>
+        <input id="timeKid" title="Kid name" placeholder="Kid name" list="kidNameList" autocomplete="off"/>
         <label>Consequence Type</label>
         <select id="timeConsequence" title="Time consequence"></select>
         <button onclick="timePunish()">Apply Time Penalty</button>
         <div class="hub-divider"></div>
         <label>Money Consequence — Kid Name</label>
-        <input id="moneyKid" title="Kid name" placeholder="Kid name"/>
+        <input id="moneyKid" title="Kid name" placeholder="Kid name" list="kidNameList" autocomplete="off"/>
         <label>Consequence Type</label>
         <select id="moneyConsequence" title="Money consequence"></select>
         <button onclick="moneyPunish()">Apply Money Penalty</button>
@@ -379,12 +393,19 @@
 
     <div id="parentFamilyTab" class="hub-panel">
 
+      <!-- Join requests ─────────────────────────────────────── -->
+      <div id="joinRequestsCard" class="card hidden">
+        <h2>🙋 Join Requests</h2>
+        <p class="hub-panel-hint">People who signed in with your Family ID and asked to join.</p>
+        <div id="joinRequests"></div>
+      </div>
+
       <!-- Quick Add Child ───────────────────────────────────── -->
       <div class="card add-kid-card">
         <h2>➕ Add a Child</h2>
-        <p class="hub-panel-hint">Creates the account automatically — kids sign in with their name and PIN.</p>
+        <p class="hub-panel-hint">Creates the account automatically. Kids sign in on the Kid tab with their name and PIN.</p>
         <label for="quickKidName">Child's Name</label>
-        <input id="quickKidName" autocomplete="off" placeholder="Miles or Sabrina" title="Child's name"/>
+        <input id="quickKidName" autocomplete="off" placeholder="Child's first name" title="Child's name"/>
         <label for="quickKidPin">PIN <span class="auth-hint-inline">(6+ characters, they'll type this to sign in)</span></label>
         <input id="quickKidPin" type="password" minlength="6" placeholder="At least 6 characters" title="PIN" autocomplete="new-password"/>
         <button class="btn-primary" onclick="addKid()">Add Child</button>
@@ -393,7 +414,7 @@
       <!-- Family ID display / copy ──────────────────────────── -->
       <div class="card">
         <h2>🪪 Your Family ID</h2>
-        <p class="hub-panel-hint">Share this with anyone who needs to sign in to your family.</p>
+        <p class="hub-panel-hint">Kids and a second parent need this to sign in or ask to join.</p>
         <div class="family-id-display">
           <span id="userBarFamilyId" class="family-id-code">—</span>
           <button type="button" class="btn-copy" onclick="navigator.clipboard.writeText(document.getElementById('userBarFamilyId').textContent)">📋 Copy</button>
@@ -403,24 +424,24 @@
       <!-- Advanced: manual member management ────────────────── -->
       <div class="card">
         <h2>👨‍👩‍👧‍👦 Advanced Member Management</h2>
-        <p class="hub-panel-hint">Use "Add Child" above for kids. This section is for edge cases (connecting an existing Firebase account).</p>
+        <p class="hub-panel-hint">Use "Add Child" or Join Requests above. This is for edge cases (adding an existing account by its user ID).</p>
         <label>Add Member by UID</label>
         <div class="row">
           <input id="addMemberName" placeholder="Name"/>
           <select id="addMemberRole" title="Member role">
             <option value="kid">Kid</option>
-            <option value="admin">Admin</option>
+            <option value="admin">Parent</option>
           </select>
         </div>
-        <input id="addMemberUid" placeholder="Firebase UID"/>
+        <input id="addMemberUid" placeholder="User ID"/>
         <button onclick="addMember()">Add Member</button>
         <div class="hub-divider"></div>
         <label>Remove Member</label>
-        <input id="removeMemberUid" placeholder="Firebase UID or Kid Name"/>
+        <input id="removeMemberUid" placeholder="Kid name or user ID" list="kidNameList"/>
         <button onclick="removeMember()">Remove Member</button>
         <div class="hub-divider"></div>
         <label>Reset Kid Values</label>
-        <input id="resetKidUid" placeholder="Firebase UID or Kid Name"/>
+        <input id="resetKidUid" placeholder="Kid name or user ID" list="kidNameList"/>
         <div class="row">
           <input id="resetBalance" type="number" step="0.01" placeholder="Balance (0)"/>
           <input id="resetMinutes" type="number" placeholder="Minutes (0)"/>
@@ -429,16 +450,7 @@
         <button onclick="resetKid()">Reset Kid</button>
       </div>
 
-      <div class="card">
-        <h2>🏠 Family Setup</h2>
-        <p class="hub-panel-hint">One-time setup when creating a new family.</p>
-        <form onsubmit="event.preventDefault(); setupFamily();">
-          <label>Family Name</label>
-          <input id="familyName" value="Goodbody" title="Family Name" placeholder="Your family name" required/>
-          <button type="submit">Create Family</button>
-        </form>
-        <div id="setupResult" class="pill"></div>
-      </div>
+
     </div>
 
 

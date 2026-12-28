@@ -1,10 +1,11 @@
 /**
- * purchase.js — Purchase confirmation modal + buy flows.
- * Depends on: state.js, api.js, logger.js, wallet.js
+ * purchase.js — Purchase confirmation modal + buy flows (Firestore-direct).
+ * Depends on: state.js, api.js, logger.js, wallet.js, store.js
  */
 
 import { state }                              from './state.js';
-import { api, setStatus, API_BASE }           from './api.js';
+import { setStatus, API_BASE, esc }           from './api.js';
+import * as store                             from './store.js';
 import { logEvent, logClick, logError, logTransaction } from './logger.js';
 import { refreshState }                       from './wallet.js';
 
@@ -16,7 +17,7 @@ export async function buyScreen() {
     const packageId = document.getElementById("screenPkg").value;
     if (!packageId) { setStatus("Error: Select a screen package"); return; }
 
-    const appData    = await api("/api/state");
+    const appData    = await store.loadState();
     const currentKid = _resolveKid(appData);
     if (!currentKid) return;
 
@@ -55,7 +56,7 @@ export async function buyFood() {
     const itemId = document.getElementById("foodItem").value;
     if (!itemId) { setStatus("Error: Select a food item"); return; }
 
-    const appData    = await api("/api/state");
+    const appData    = await store.loadState();
     const currentKid = _resolveKid(appData);
     if (!currentKid) return;
 
@@ -101,6 +102,7 @@ export function showPurchaseModal(purchase) {
   newBal.className   = purchase.newBalance < 0 ? "modal-value negative" : "modal-value";
 
   const extra = document.getElementById("modalExtraInfo");
+  extra.style.color = "";
   if (purchase.extraInfo) {
     extra.textContent    = purchase.extraInfo;
     extra.style.display  = "block";
@@ -134,9 +136,9 @@ export function buildModalMenuGrid(type, selectedId) {
     const extraText  = type === 'screen' ? `→ ${item.minutes} min` : (item.category ? `(${item.category})` : '');
     return `
       <div class="modal-menu-item ${isSelected ? 'selected' : ''}" onclick="selectModalItem('${item.id}', '${type}')">
-        <img src="${API_BASE}${imgUrl}" alt="${item.label}" onerror="this.style.display='none';"/>
-        <div class="modal-menu-item-title">${item.label}</div>
-        <div class="modal-menu-item-price">${item.cost_gb} GB$ ${extraText}</div>
+        <img src="${API_BASE}${esc(imgUrl)}" alt="${esc(item.label)}" onerror="this.style.display='none';"/>
+        <div class="modal-menu-item-title">${esc(item.label)}</div>
+        <div class="modal-menu-item-price">${item.cost_gb.toFixed(2)} GB$ ${esc(extraText)}</div>
       </div>`;
   }).join("");
 }
@@ -147,7 +149,7 @@ export async function selectModalItem(itemId, type) {
   document.querySelectorAll('.modal-menu-item').forEach(el => el.classList.remove('selected'));
   event.currentTarget.classList.add('selected');
 
-  const appData    = await api("/api/state");
+  const appData    = await store.loadState();
   const currentKid = _resolveKid(appData);
   if (!currentKid) return;
 
@@ -213,19 +215,19 @@ export async function confirmPurchase() {
   try {
     if (state.pendingPurchase.type === 'screen') {
       logTransaction('purchase_screen', { packageId: state.pendingPurchase.packageId });
-      await api("/api/purchase_screen", "POST", { package_id: state.pendingPurchase.packageId });
+      await store.purchase('screen', state.pendingPurchase.packageId);
       logTransaction('purchase_screen_success', { packageId: state.pendingPurchase.packageId });
       setStatus("Screen time purchased!");
     } else if (state.pendingPurchase.type === 'food') {
       logTransaction('purchase_food', { itemId: state.pendingPurchase.itemId });
-      await api("/api/purchase_food", "POST", { item_id: state.pendingPurchase.itemId });
+      await store.purchase('food', state.pendingPurchase.itemId);
       logTransaction('purchase_food_success', { itemId: state.pendingPurchase.itemId });
       setStatus("Food purchased!");
     }
 
     await refreshState();
 
-    const appData    = await api("/api/state");
+    const appData    = await store.loadState();
     const currentKid = _resolveKid(appData);
     if (currentKid) {
       document.getElementById("modalCurrentBalance").textContent = `${currentKid.balance_gb.toFixed(2)} GB$`;
@@ -246,7 +248,9 @@ export async function confirmPurchase() {
     }
   } catch (e) {
     logError('confirmPurchase', e);
-    setStatus("Error: " + e.message);
+    setStatus("Error: " + store.friendlyError(e));
+    const extra = document.getElementById("modalExtraInfo");
+    if (extra) { extra.textContent = "❌ " + store.friendlyError(e); extra.style.display = "block"; extra.style.color = "#fb7185"; }
     confirmBtn.textContent = origText;
     confirmBtn.disabled    = false;
   }
@@ -260,11 +264,7 @@ function _resolveKid(appData) {
     if (!kid) { setStatus("Error: Kid not found"); return null; }
     return kid;
   }
-  if (appData.kids?.length > 0) {
-    setStatus("Note: Using first kid's balance for preview");
-    return appData.kids[0];
-  }
-  setStatus("Error: No kids found");
+  setStatus("Purchases are made by kids from their own sign-in.");
   return null;
 }
 

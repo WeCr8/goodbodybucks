@@ -1,24 +1,243 @@
 rules_version = '2';
+
+// GB$ — serverless security rules.
+//
+// Model: families/{fid} with members, wallets, sessions, purchases, ledger,
+// joinRequests; users/{uid} holds a pointer to the user's family.
+//  - Parents (members with role 'admin') manage everything in their own family.
+//  - Kids read their own wallet/session/history and can only:
+//      * buy a catalog item (purchase doc + matching wallet change, exact cents),
+//      * start a screen session (needs minutes, not locked),
+//      * stop a session (must be charged at least the minutes used).
+//  - Nobody can read or write another family. All money is integer cents.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Families: authenticated user can create their own family;
-    // only family owner or members can read/update.
-    match /families/{familyId} {
-      allow create: if request.auth != null;
-      allow read, update: if request.auth != null;
-      // Sub-collections inherit the same auth requirement
-      match /{sub=**} {
-        allow read, write: if request.auth != null;
+    // ---------- helpers ----------
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function isSelf(uid) { return signedIn() && me() == uid; }
+
+    function famDoc(fid) { return /databases/$(database)/documents/families/$(fid); }
+    function memberDoc(fid, uid) { return /databases/$(database)/documents/families/$(fid)/members/$(uid); }
+    function walletDoc(fid, uid) { return /databases/$(database)/documents/families/$(fid)/wallets/$(uid); }
+    function sessionDoc(fid, uid) { return /databases/$(database)/documents/families/$(fid)/sessions/$(uid); }
+    function purchaseDoc(fid, pid) { return /databases/$(database)/documents/families/$(fid)/purchases/$(pid); }
+
+    function isMember(fid) { return signedIn() && exists(memberDoc(fid, me())); }
+    function myRole(fid) { return get(memberDoc(fid, me())).data.role; }
+    function isParent(fid) { return isMember(fid) && myRole(fid) == 'admin'; }
+    function isKid(fid) { return isMember(fid) && myRole(fid) == 'kid'; }
+
+    function isNow(v) { return v == request.time; }
+    function shortStr(v, max) { return v is string && v.size() >= 1 && v.size() <= max; }
+    function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    // Charge per started minute; the client uses the same ceil().
+    function elapsedMinutes(startTs) {
+      return math.ceil((request.time.toMillis() - startTs.toMillis()) / 60000.0);
+    }
+
+    function validWallet(d) {
+      return d.keys().hasOnly(['balanceCents', 'minutes', 'locked', 'updatedTs', 'lastTxId'])
+        && d.keys().hasAll(['balanceCents', 'minutes', 'locked', 'updatedTs'])
+        && d.balanceCents is int && d.balanceCents >= 0 && d.balanceCents <= 100000000
+        && d.minutes is int && d.minutes >= 0 && d.minutes <= 100000
+        && d.locked is bool
+        && isNow(d.updatedTs)
+        && (!('lastTxId' in d) || d.lastTxId is string);
+    }
+
+    function validSession(d) {
+      return d.keys().hasOnly(['active', 'mode', 'startTs', 'endTs', 'updatedTs'])
+        && d.keys().hasAll(['active', 'updatedTs'])
+        && d.active is bool
+        && isNow(d.updatedTs)
+        && (d.get('mode', null) == null || shortStr(d.mode, 20))
+        && (d.get('startTs', null) == null || d.startTs is timestamp)
+        && (d.get('endTs', null) == null || d.endTs is timestamp)
+        && (d.active == false || d.get('startTs', null) is timestamp);
+    }
+
+    function validMember(uid) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['uid', 'name', 'role', 'createdTs'])
+        && d.uid == uid
+        && shortStr(d.name, 40)
+        && d.role in ['admin', 'kid']
+        && (d.createdTs is timestamp || d.createdTs is int);
+    }
+
+    // Kid buys a catalog item: wallet moves by exactly the purchase written in the same batch.
+    function kidPurchase(fid, uid) {
+      let n = request.resource.data;
+      let o = resource.data;
+      let txId = n.get('lastTxId', '');
+      return onlyChanged(['balanceCents', 'minutes', 'updatedTs', 'lastTxId'])
+        && txId is string && txId.size() > 0
+        && txId != o.get('lastTxId', '')
+        && !exists(purchaseDoc(fid, txId))
+        && getAfter(purchaseDoc(fid, txId)).data.kidUid == uid
+        && n.balanceCents == o.balanceCents - getAfter(purchaseDoc(fid, txId)).data.costCents
+        && n.minutes == o.minutes + getAfter(purchaseDoc(fid, txId)).data.minutes
+        && n.locked == o.locked;
+    }
+
+    // Kid stops a session: minutes must drop by at least the time used (or hit 0).
+    function kidWalletStop(fid, uid) {
+      let s = get(sessionDoc(fid, uid)).data;
+      let n = request.resource.data;
+      let o = resource.data;
+      return onlyChanged(['minutes', 'updatedTs'])
+        && s.active == true
+        && getAfter(sessionDoc(fid, uid)).data.active == false
+        && (n.minutes == 0 || n.minutes <= o.minutes - elapsedMinutes(s.startTs));
+    }
+
+    function kidSessionStart(fid, uid) {
+      let n = request.resource.data;
+      let o = resource.data;
+      let w = get(walletDoc(fid, uid)).data;
+      return onlyChanged(['active', 'mode', 'startTs', 'endTs', 'updatedTs'])
+        && o.active == false && n.active == true
+        && isNow(n.startTs)
+        && n.get('endTs', null) == null
+        && n.mode in ['tablet', 'game', 'screen', 'tv']
+        && w.minutes is int && w.minutes > 0
+        && w.locked == false;
+    }
+
+    function kidSessionStop(fid, uid) {
+      let n = request.resource.data;
+      let o = resource.data;
+      let before = get(walletDoc(fid, uid)).data;
+      let after = getAfter(walletDoc(fid, uid)).data;
+      return onlyChanged(['active', 'endTs', 'updatedTs'])
+        && o.active == true && n.active == false
+        && isNow(n.endTs)
+        && (after.minutes == 0 || after.minutes <= before.minutes - elapsedMinutes(o.startTs));
+    }
+
+    function validPurchase(fid, pid) {
+      let d = request.resource.data;
+      let keys = ['kidUid', 'type', 'itemId', 'label', 'category', 'costCents', 'minutes', 'ts'];
+      let item = get(famDoc(fid)).data.catalog[d.type][d.itemId];
+      return d.keys().hasOnly(keys) && d.keys().hasAll(keys)
+        && d.kidUid == me()
+        && d.type in ['screen', 'food']
+        && d.itemId is string
+        && isNow(d.ts)
+        && d.costCents is int && d.costCents > 0
+        && d.costCents == item.costCents
+        && d.label == item.label
+        && d.category == item.get('category', '')
+        && d.minutes is int
+        && d.minutes == (d.type == 'screen' ? item.minutes : 0)
+        && (d.type != 'screen' || get(walletDoc(fid, me())).data.locked == false)
+        && getAfter(walletDoc(fid, me())).data.get('lastTxId', '') == pid;
+    }
+
+    // ---------- families ----------
+    match /families/{fid} {
+      allow read: if isMember(fid) || (signedIn() && resource.data.get('ownerUid', '') == me());
+
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == me()
+        && request.resource.data.keys().hasOnly(['name', 'ownerUid', 'createdTs', 'catalog', 'catalogVersion'])
+        && shortStr(request.resource.data.name, 60)
+        && isNow(request.resource.data.createdTs)
+        && request.resource.data.catalog is map;
+
+      allow update: if isParent(fid)
+        && request.resource.data.get('ownerUid', '') == resource.data.get('ownerUid', '')
+        && onlyChanged(['name', 'catalog', 'catalogVersion', 'updatedTs'])
+        && shortStr(request.resource.data.name, 60)
+        && request.resource.data.get('catalog', {}) is map;
+
+      allow delete: if false;
+
+      match /members/{uid} {
+        allow read: if isMember(fid);
+        // The family owner makes themself the first parent (same batch as the family);
+        // after that only parents add members.
+        allow create: if validMember(uid) && (
+          (isSelf(uid) && request.resource.data.role == 'admin'
+            && getAfter(famDoc(fid)).data.get('ownerUid', '') == me())
+          || isParent(fid));
+        allow update: if isParent(fid) && validMember(uid)
+          && request.resource.data.role == resource.data.role;
+        allow delete: if isParent(fid) && uid != me()
+          && uid != get(famDoc(fid)).data.get('ownerUid', '');
+      }
+
+      match /wallets/{uid} {
+        allow read: if isParent(fid) || (isSelf(uid) && isMember(fid));
+        allow create: if isParent(fid) && validWallet(request.resource.data)
+          && getAfter(memberDoc(fid, uid)).data.role == 'kid';
+        allow update: if validWallet(request.resource.data) && (
+          isParent(fid)
+          || (isSelf(uid) && isKid(fid) && (kidPurchase(fid, uid) || kidWalletStop(fid, uid))));
+        allow delete: if isParent(fid);
+      }
+
+      match /sessions/{uid} {
+        allow read: if isParent(fid) || (isSelf(uid) && isMember(fid));
+        allow create: if isParent(fid) && validSession(request.resource.data)
+          && getAfter(memberDoc(fid, uid)).data.role == 'kid';
+        allow update: if validSession(request.resource.data) && (
+          isParent(fid)
+          || (isSelf(uid) && isKid(fid) && (kidSessionStart(fid, uid) || kidSessionStop(fid, uid))));
+        allow delete: if isParent(fid);
+      }
+
+      match /purchases/{pid} {
+        allow read: if isParent(fid) || (signedIn() && resource.data.kidUid == me() && isMember(fid));
+        allow create: if isKid(fid) && validPurchase(fid, pid);
+        allow update: if false;
+        allow delete: if isParent(fid);
+      }
+
+      match /ledger/{id} {
+        allow read: if isParent(fid) || (signedIn() && resource.data.targetUid == me() && isMember(fid));
+        allow create: if isMember(fid)
+          && request.resource.data.keys().hasOnly(['actorUid', 'targetUid', 'type', 'payload', 'ts'])
+          && request.resource.data.actorUid == me()
+          && request.resource.data.targetUid is string
+          && shortStr(request.resource.data.type, 40)
+          && request.resource.data.payload is map
+          && isNow(request.resource.data.ts)
+          && (isParent(fid) || request.resource.data.targetUid == me());
+        allow update, delete: if false;
+      }
+
+      // Someone with the Family ID asks to join; a parent approves (creates the member) or deletes it.
+      match /joinRequests/{uid} {
+        allow read: if isParent(fid) || isSelf(uid);
+        allow create: if isSelf(uid)
+          && exists(famDoc(fid))
+          && !isMember(fid)
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'email', 'ts'])
+          && request.resource.data.uid == uid
+          && shortStr(request.resource.data.name, 40)
+          && request.resource.data.email is string && request.resource.data.email.size() <= 200
+          && isNow(request.resource.data.ts);
+        allow update: if false;
+        allow delete: if isParent(fid) || isSelf(uid);
       }
     }
 
-    // Ledger entries
-    match /ledger/{entry} {
-      allow read, write: if request.auth != null;
+    // ---------- per-user pointer to their family ----------
+    match /users/{uid} {
+      allow read, delete: if isSelf(uid);
+      allow create, update: if request.resource.data.keys().hasOnly(['familyId', 'updatedTs'])
+        && shortStr(request.resource.data.familyId, 128)
+        && isNow(request.resource.data.updatedTs)
+        && (isSelf(uid)
+          || (isParent(request.resource.data.familyId)
+            && existsAfter(memberDoc(request.resource.data.familyId, uid))));
     }
 
-    // Deny everything else
+    // ---------- everything else ----------
     match /{document=**} {
       allow read, write: if false;
     }

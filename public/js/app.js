@@ -18,7 +18,7 @@ import {
   loginWithGoogle, loginWithApple,
   createFamilyAndLogin, createFamilyWithGoogle, linkGoogleToFamily, showAuthStep,
   switchAuthTab, handleRedirectResult, finishFamilySetup,
-  loginKidWithGoogle,
+  loginKidWithGoogle, joinExistingFamily, resumeIfSignedIn,
 } from './auth.js';
 import {
   refreshCatalog,
@@ -32,6 +32,7 @@ import {
 } from './purchase.js';
 import { startSession, stopSession }       from './session.js';
 import { dailyAllotment, rewardKid, timePunish, moneyPunish,
+         parentStopSession, approveJoin, denyJoin,
          toggleAdminMenuView, showAdminFoodMenu, showAdminScreenMenu, showAdminLearningMenu } from './admin.js';
 import { addMember, removeMember, resetKid, quickResetKid, addKid } from './members.js';
 
@@ -64,6 +65,7 @@ Object.assign(window, {
   switchAuthTab,
   finishFamilySetup,
   loginKidWithGoogle,
+  joinExistingFamily,
   switchTab,
   // catalog / menus
   refreshCatalog,
@@ -90,6 +92,9 @@ Object.assign(window, {
   rewardKid,
   timePunish,
   moneyPunish,
+  parentStopSession,
+  approveJoin,
+  denyJoin,
   toggleAdminMenuView,
   showAdminFoodMenu,
   showAdminScreenMenu,
@@ -117,6 +122,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Init auth tab and handle Google redirect result
   switchAuthTab('parent');
   handleRedirectResult();
+  resumeIfSignedIn();
 
   // Ensure purchase modal is hidden on page load
   const modal = document.getElementById("purchaseModal");

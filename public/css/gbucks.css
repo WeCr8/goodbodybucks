@@ -298,3 +298,9 @@ button { min-height:44px; }              /* WCAG touch target */
 .user-bar-email  { font-size:.82rem; color:var(--gb-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
 .user-bar-signout { width:auto; padding:6px 14px; margin:0; font-size:.8rem; background:var(--gb-danger); color:#fff; border:none; border-radius:8px; min-height:34px; font-weight:700; }
 .user-bar-signout:hover { opacity:.85; }
+
+/* Status pill shown inside the hubs after sign-in */
+#hubStatus { display:block; margin:8px 16px; text-align:center; }
+#hubStatus.hidden { display:none; }
+/* "Grow it for real" card (parent dashboard) */
+.grow-card a { font-weight:600; }

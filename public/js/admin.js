@@ -1,73 +1,76 @@
 /**
- * admin.js — Admin actions: daily allotment, rewards, consequences.
- * Depends on: api.js, logger.js, wallet.js
+ * admin.js — Parent actions: daily allotment, rewards, consequences (Firestore-direct).
+ * Depends on: api.js, logger.js, wallet.js, store.js
  */
 
-import { api, setStatus }                     from './api.js';
+import { setStatus }                          from './api.js';
 import { logClick, logError, logTransaction } from './logger.js';
 import { refreshState }                       from './wallet.js';
+import * as store                             from './store.js';
+
+const val = id => document.getElementById(id)?.value?.trim() || '';
+
+async function run(label, fn, done) {
+  try {
+    const out = await fn();
+    await refreshState(true);
+    setStatus(typeof done === 'function' ? done(out) : done);
+  } catch (e) {
+    logError(label, e);
+    setStatus("Error: " + store.friendlyError(e));
+  }
+}
 
 export async function dailyAllotment() {
   logClick('dailyAllotment', 'admin_allotment');
-  try {
-    const amounts = JSON.parse(document.getElementById("allotment").value);
-    logTransaction('daily_allotment', { amounts });
-    await api("/api/daily_allotment", "POST", { amounts });
-    logTransaction('daily_allotment_success', { amounts });
-    await refreshState();
-    setStatus("Allotment applied");
-  } catch (e) {
-    logError('dailyAllotment', e);
-    setStatus("Error: " + e.message);
-  }
+  let amounts;
+  try { amounts = JSON.parse(document.getElementById("allotment").value); }
+  catch (_) { setStatus('Error: allotment must be JSON like { "Kid": 12 }'); return; }
+  logTransaction('daily_allotment', { amounts });
+  await run('dailyAllotment', () => store.dailyAllotment(amounts), r =>
+    `Allotment applied to ${r.applied.map(a => `${a.kid} (+${a.amount.toFixed(2)})`).join(', ') || 'nobody'}`
+    + (r.skipped.length ? `. Skipped: ${r.skipped.join(', ')}` : ''));
 }
 
 export async function rewardKid() {
   logClick('rewardKid', 'admin_reward');
-  try {
-    const kidName  = document.getElementById("rewardKid").value;
-    const actionId = document.getElementById("rewardAction").value;
-    logTransaction('reward', { kidName, actionId });
-    await api("/api/reward", "POST", { kid_name: kidName, action_id: actionId });
-    logTransaction('reward_success', { kidName, actionId });
-    await refreshState();
-    setStatus("Reward applied");
-  } catch (e) {
-    logError('rewardKid', e);
-    setStatus("Error: " + e.message);
-  }
+  const kidName = val("rewardKid"), actionId = val("rewardAction");
+  logTransaction('reward', { kidName, actionId });
+  await run('rewardKid', () => store.reward(kidName, actionId), `Reward applied to ${kidName}`);
 }
 
 export async function timePunish() {
   logClick('timePunish', 'admin_consequence_time');
-  try {
-    const kidName       = document.getElementById("timeKid").value;
-    const consequenceId = document.getElementById("timeConsequence").value;
-    logTransaction('consequence_time', { kidName, consequenceId });
-    await api("/api/consequence_time", "POST", { kid_name: kidName, consequence_id: consequenceId });
-    logTransaction('consequence_time_success', { kidName, consequenceId });
-    await refreshState();
-    setStatus("Time consequence applied");
-  } catch (e) {
-    logError('timePunish', e);
-    setStatus("Error: " + e.message);
-  }
+  const kidName = val("timeKid"), consequenceId = val("timeConsequence");
+  logTransaction('consequence_time', { kidName, consequenceId });
+  await run('timePunish', () => store.timeConsequence(kidName, consequenceId), `Time consequence applied to ${kidName}`);
 }
 
 export async function moneyPunish() {
   logClick('moneyPunish', 'admin_consequence_money');
-  try {
-    const kidName       = document.getElementById("moneyKid").value;
-    const consequenceId = document.getElementById("moneyConsequence").value;
-    logTransaction('consequence_money', { kidName, consequenceId });
-    await api("/api/consequence_money", "POST", { kid_name: kidName, consequence_id: consequenceId });
-    logTransaction('consequence_money_success', { kidName, consequenceId });
-    await refreshState();
-    setStatus("Money consequence applied");
-  } catch (e) {
-    logError('moneyPunish', e);
-    setStatus("Error: " + e.message);
-  }
+  const kidName = val("moneyKid"), consequenceId = val("moneyConsequence");
+  logTransaction('consequence_money', { kidName, consequenceId });
+  await run('moneyPunish', () => store.moneyConsequence(kidName, consequenceId), `Money consequence applied to ${kidName}`);
+}
+
+export async function parentStopSession(kidUid) {
+  logClick('parentStopSession', 'admin_stop_session', { kidUid });
+  await run('parentStopSession', () => store.parentStopSession(kidUid), 'Timer stopped');
+}
+
+export async function approveJoin(requestUid, role) {
+  await run('approveJoin', async () => {
+    const reqs = await store.loadJoinRequests();
+    const r = reqs.find(x => x.uid === requestUid);
+    if (!r) throw new Error('Request not found');
+    await store.approveJoin(r, role);
+    return r;
+  }, r => `${r.name} joined as ${role === 'admin' ? 'parent' : 'kid'}`);
+}
+
+export async function denyJoin(requestUid) {
+  if (!confirm('Deny this request?')) return;
+  await run('denyJoin', () => store.denyJoin(requestUid), 'Request removed');
 }
 
 // ---------------------------------------------------------------------------

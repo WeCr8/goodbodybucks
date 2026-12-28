@@ -1,88 +1,119 @@
 /**
- * wallet.js — Balance display and purchase history.
- * Depends on: state.js, api.js, logger.js
+ * wallet.js — Balance display, join requests and history (Firestore-direct).
+ * Depends on: state.js, api.js, logger.js, store.js
  */
 
 import { state }                        from './state.js';
-import { api, setStatus }               from './api.js';
+import { setStatus, esc }               from './api.js';
 import { logEvent, logClick, logError } from './logger.js';
+import * as store                       from './store.js';
+
+let _timer = null;
+let _autoStopping = false;
+
+/** Re-check every 30 s so remaining minutes stay current (and kid sessions end at 0). */
+export function startAutoRefresh() {
+  stopAutoRefresh();
+  _timer = setInterval(() => { if (state.currentUser?.role && !document.hidden) refreshState(true); }, 30000);
+}
+export function stopAutoRefresh() { if (_timer) clearInterval(_timer); _timer = null; }
 
 /* ---- Refresh wallet/kids state ----------------------------- */
 
-export async function refreshState() {
-  logClick('refreshState', 'state_refresh');
+export async function refreshState(quiet = false) {
+  if (!quiet) logClick('refreshState', 'state_refresh');
   try {
-    logEvent('state_refresh_start');
-    const data     = await api("/api/state");
-    const kidsCount = data.kids?.length || 0;
-    logEvent('state_refresh_success', {
-      kidsCount,
-      kids: data.kids?.map(k => ({ name: k.name, balance: k.balance_gb, minutes: k.minutes })),
-    });
+    const data = await store.loadState();
+    logEvent('state_refresh_success', { kidsCount: data.kids.length });
 
-    const isKid     = state.currentUser?.role === 'kid';
-    const currentKid = isKid
-      ? data.kids.find(k => k.kid_user_id === state.currentUser.uid)
-      : null;
+    const isKid      = state.currentUser?.role === 'kid';
+    const currentKid = isKid ? data.kids.find(k => k.kid_user_id === state.currentUser.uid) : null;
+
+    // Kid: session ran out of minutes → stop it (charges the time used).
+    if (currentKid?.session.active && currentKid.minutes === 0 && !_autoStopping) {
+      _autoStopping = true;
+      try { await store.stopOwnSession(); setStatus("Time's up! Session ended."); return refreshState(true); }
+      catch (e) { logError('autoStop', e); }
+      finally { _autoStopping = false; }
+    }
 
     let html = '';
-
-    // Large wallet card for the logged-in kid
     if (currentKid) {
-      const sessionElapsed = currentKid.session.active && currentKid.session.start_ts
-        ? Math.floor((Date.now() / 1000 - currentKid.session.start_ts) / 60)
-        : 0;
+      const k = currentKid;
       html += `
-        <div class="wallet ${currentKid.locked ? 'wallet-locked' : currentKid.session.active ? 'wallet-active' : ''}">
-          <img class="wallet-logo" src="/images/gbucks-coin.png" alt="GB$ Logo"
-               onload="console.log('[IMAGE] ✅ Loaded wallet logo: gbucks-coin.png');"
-               onerror="console.error('[IMAGE] ❌ Failed to load wallet logo: gbucks-coin.png from', this.src); this.style.display='none';"/>
-          <div class="wallet-title">${currentKid.name}'s Wallet</div>
-          <div class="wallet-balance">GB$ ${currentKid.balance_gb.toFixed(2)}</div>
+        <div class="wallet ${k.locked ? 'wallet-locked' : k.session.active ? 'wallet-active' : ''}">
+          <img class="wallet-logo" src="/images/gbucks-coin.png" alt="GB$ Logo" onerror="this.style.display='none';"/>
+          <div class="wallet-title">${esc(k.name)}'s Wallet</div>
+          <div class="wallet-balance">GB$ ${k.balance_gb.toFixed(2)}</div>
           <div class="wallet-label">Goodbody Bucks</div>
-          <div class="wallet-minutes">${currentKid.minutes} min</div>
+          <div class="wallet-minutes">${k.minutes} min</div>
           <div class="wallet-label">Screen Time Available</div>
           <div class="wallet-status">
-            ${currentKid.locked ? '<span class="bad">🔒 SCREENS LOCKED</span>' : ''}
-            ${currentKid.session.active
-              ? `<span class="ok">▶️ ${currentKid.session.mode} session active (${sessionElapsed}m elapsed)</span>`
+            ${k.locked ? '<span class="bad">🔒 SCREENS LOCKED</span>' : ''}
+            ${k.session.active
+              ? `<span class="ok">▶️ ${esc(k.session.mode)} session running (${k.minutes} min left)</span>`
               : '<span style="color:#8aa0b6;">⏸️ No active session</span>'}
           </div>
+          <div style="margin-top:8px;"><button onclick="viewHistory('${esc(k.kid_user_id)}')" style="padding:6px 12px; font-size:11px;">History</button></div>
         </div>`;
     }
 
-    // Kid list (admins see all; kids see only themselves)
-    if (!isKid || currentKid) {
-      html += data.kids.map(k => {
-        const elapsed = k.session.active && k.session.start_ts
-          ? Math.floor((Date.now() / 1000 - k.session.start_ts) / 60)
-          : 0;
-        return `
+    if (!isKid) {
+      html += data.kids.length ? data.kids.map(k => `
           <div class="kid">
-            <b>${k.name}</b>
-            <span style="font-size:10px; color:#8aa0b6;">(${k.kid_user_id.substring(0, 8)}...)</span><br/>
+            <b>${esc(k.name)}</b><br/>
             <div style="margin-top:8px;">
               <span style="color:#34d399; font-size:18px; font-weight:600;">GB$ ${k.balance_gb.toFixed(2)}</span>
               <span style="color:#60a5fa; font-size:16px; margin-left:12px;">${k.minutes} min</span>
             </div>
             ${k.locked ? "<span class='bad' style='display:inline-block; margin-top:4px;'>🔒 LOCKED</span>" : ""}
-            ${k.session.active
-              ? `<span class='ok' style='display:inline-block; margin-top:4px;'>▶️ ${k.session.mode} (${elapsed}m)</span>`
-              : ""}
+            ${k.session.active ? `<span class='ok' style='display:inline-block; margin-top:4px;'>▶️ ${esc(k.session.mode)} running</span>` : ""}
             <div style="margin-top:8px;">
-              <button onclick="viewHistory('${k.kid_user_id}')" style="padding:6px 12px; font-size:11px; margin-right:4px;">History</button>
-              ${!isKid
-                ? `<button onclick="quickResetKid('${k.kid_user_id}', '${k.name}')" style="padding:6px 12px; font-size:11px; background:#fb7185; border-color:#fb7185; color:white;">Reset</button>`
-                : ''}
+              <button onclick="viewHistory('${esc(k.kid_user_id)}')" style="padding:6px 12px; font-size:11px; margin-right:4px;">History</button>
+              ${k.session.active ? `<button onclick="parentStopSession('${esc(k.kid_user_id)}')" style="padding:6px 12px; font-size:11px; margin-right:4px;">Stop timer</button>` : ''}
+              <button onclick="quickResetKid('${esc(k.kid_user_id)}')" style="padding:6px 12px; font-size:11px; background:#fb7185; border-color:#fb7185; color:white;">Reset</button>
             </div>
-          </div>`;
-      }).join("");
+          </div>`).join("")
+        : '<p class="hub-panel-hint">No kids yet. Add one on the Family tab.</p>';
+      _fillKidNameLists(data.kids);
+      refreshJoinRequests();
     }
 
-    document.getElementById("kids").innerHTML = html;
+    const target = document.getElementById(isKid ? "walletDisplay" : "kids");
+    if (target) target.innerHTML = html;
   } catch (e) {
     logError('refreshState', e);
-    setStatus("Error loading state: " + e.message);
+    if (!quiet) setStatus("Error loading wallet: " + store.friendlyError(e));
+  }
+}
+
+/** Suggest kid names in the parent's name inputs. */
+function _fillKidNameLists(kids) {
+  const dl = document.getElementById('kidNameList');
+  if (dl) dl.innerHTML = kids.map(k => `<option value="${esc(k.name)}"></option>`).join('');
+}
+
+/* ---- Join requests (parents) -------------------------------- */
+
+export async function refreshJoinRequests() {
+  const box = document.getElementById('joinRequests');
+  const card = document.getElementById('joinRequestsCard');
+  if (!box) return;
+  try {
+    const reqs = await store.loadJoinRequests();
+    state.joinRequests = reqs;
+    card?.classList.toggle('hidden', reqs.length === 0);
+    box.innerHTML = reqs.map(r => `
+      <div class="kid">
+        <b>${esc(r.name)}</b> <span style="font-size:11px; color:#8aa0b6;">${esc(r.email)}</span>
+        <div style="margin-top:8px;">
+          <button onclick="approveJoin('${esc(r.uid)}', 'kid')" style="padding:6px 12px; font-size:11px; margin-right:4px;">Approve as kid</button>
+          <button onclick="approveJoin('${esc(r.uid)}', 'admin')" style="padding:6px 12px; font-size:11px; margin-right:4px;">Approve as parent</button>
+          <button onclick="denyJoin('${esc(r.uid)}')" style="padding:6px 12px; font-size:11px; background:#fb7185; border-color:#fb7185; color:white;">Deny</button>
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    logError('refreshJoinRequests', e);
   }
 }
 
@@ -91,23 +122,22 @@ export async function refreshState() {
 export async function viewHistory(kidUid) {
   logClick('viewHistory', 'purchase_history_view', { kidUid });
   try {
-    logEvent('history_load_start', { kidUid });
-    const data    = await api(`/api/purchase_history?kid_user_id=${kidUid}`);
-    const history = data.history || [];
+    const history = await store.loadHistory(kidUid);
     logEvent('history_load_success', { kidUid, historyCount: history.length });
-
     const histHtml = history.map(h => {
-      const date = new Date(h.ts * 1000).toLocaleString();
+      const date = h.ms ? new Date(h.ms).toLocaleString() : '';
+      const amt = h.amount_gb === null ? '' : ` ${h.amount_gb > 0 ? '+' : ''}${h.amount_gb.toFixed(2)} GB$`;
       return `<div style="font-size:11px; padding:4px; border-bottom:1px solid #223146;">
-        ${date}: ${h.label} - ${h.cost_gb} GB$ (${h.type})
+        ${esc(date)}: ${esc(h.label)}${amt} (${esc(String(h.type).toLowerCase())})
       </div>`;
     }).join("");
-
-    const view = document.getElementById("historyView");
-    view.innerHTML = `<h3>Purchase History</h3>${histHtml || "No purchases yet"}`;
+    const view = document.getElementById(state.currentUser?.role === 'kid' ? "historyView" : "parentHistoryView");
+    if (!view) return;
+    view.innerHTML = `<h3>History</h3>${histHtml || "Nothing yet"}`;
     view.classList.remove("hidden");
+    view.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (e) {
     logError('viewHistory', e);
-    setStatus("Error loading history: " + e.message);
+    setStatus("Error loading history: " + store.friendlyError(e));
   }
 }
